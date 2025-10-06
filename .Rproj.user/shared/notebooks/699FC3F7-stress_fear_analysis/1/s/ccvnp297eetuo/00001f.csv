@@ -1,0 +1,10 @@
+"0","jpeg(file=""Figures/Distance_matrix.jpeg"")
+pheatmap(sampleDistMatrix, main = ""Sample distance (VST)"")
+dev.off()
+"
+"1","null device "
+"1","
+"
+"1","          1 "
+"1","
+"

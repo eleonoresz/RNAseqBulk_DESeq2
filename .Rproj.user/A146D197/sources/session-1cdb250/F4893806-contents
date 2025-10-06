@@ -1,0 +1,53 @@
+# Load libraries
+
+library(tidyverse)
+library(DESeq2)
+library(readr)
+library(dplyr)
+library(Seurat)
+library(EnhancedVolcano)
+
+# List all files
+files <- list.files(path = "Data", pattern = "\\.txt$", full.names = TRUE)
+files
+
+# Read all and store in a list
+counts_list <- lapply(files, function(f) {
+  df <- read.table(f, header = TRUE, sep = "\t")
+  colnames(df) <- c("GeneId", tools::file_path_sans_ext(basename(f)))  # rename 2nd col = filename
+  df
+})
+
+# Merge by GeneId
+counts_merged <- Reduce(function(x, y) full_join(x, y, by = "GeneId"), counts_list)
+
+# Set GeneId as row names
+rownames(counts_merged) <- counts_merged$GeneId
+counts_merged <- counts_merged[, -1]
+
+# Convert to matrix
+counts_matrix <- as.matrix(counts_merged)
+
+# Seurat object
+seurat_obj <- CreateSeuratObject(counts = counts_matrix, project = "StressFear")
+# condition by protocol
+seurat_obj$condition <- sub(".*_(NoStressFear|StressFear).*", "\\1", colnames(seurat_obj))
+table(seurat_obj$condition)
+#condition by mice
+seurat_obj$mouse <- sub(".*_(M[1-5]+).*", "\\1", colnames(seurat_obj))
+table(seurat_obj$mouse)
+
+# Checking if table is accurate through condition/mouse
+head(seurat_obj@meta.data[, c("condition", "mouse")])
+table(seurat_obj$condition)
+table(seurat_obj$mouse)
+
+# Normalize and reduce dimensions
+
+seurat_obj <- NormalizeData(seurat_obj)
+seurat_obj <- FindVariableFeatures(seurat_obj)
+seurat_obj <- ScaleData(seurat_obj)
+seurat_obj <- RunPCA(seurat_obj,npcs  = 9)
+seurat_obj <- RunUMAP(seurat_obj, dims = 1:20)
+
+

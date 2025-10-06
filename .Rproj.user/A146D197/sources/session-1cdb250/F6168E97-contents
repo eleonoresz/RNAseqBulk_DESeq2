@@ -1,0 +1,167 @@
+# === Packages ===
+# if (!requireNamespace("DESeq2", quietly = TRUE)) install.packages("BiocManager"); BiocManager::install("DESeq2")
+# if (!requireNamespace("pheatmap", quietly = TRUE)) install.packages("pheatmap")
+# if (!requireNamespace("ggplot2", quietly = TRUE)) install.packages("ggplot2")
+
+library(DESeq2)
+library(pheatmap)
+library(ggplot2)
+library(EnhancedVolcano)
+
+# === 1) Read files and merge into a count matrix ===
+data_dir <- "Data"   # change if needed
+files <- list.files(path = data_dir, pattern = "\\.txt$", full.names = TRUE)
+files
+
+# Read each file (expects two columns: GeneId and counts)
+counts_list <- lapply(files, function(f) {
+  df <- read.table(f, header = TRUE, sep = "\t", stringsAsFactors = FALSE)
+  # ensure exactly two columns: GeneId and counts
+  if (ncol(df) < 2) stop(paste("File", f, "does not have 2 columns as expected."))
+  colnames(df)[2] <- tools::file_path_sans_ext(basename(f))
+  df
+})
+
+# Merge on GeneId (full join to preserve all genes)
+library(dplyr)
+counts_merged <- Reduce(function(x, y) full_join(x, y, by = "GeneId"), counts_list)
+
+# Convert to matrix: rows = genes, cols = samples
+rownames(counts_merged) <- counts_merged$GeneId
+counts_merged <- counts_merged[, -1]
+# Replace NA with 0 (missing genes in some samples -> 0 counts)
+counts_merged[is.na(counts_merged)] <- 0
+counts_matrix <- as.matrix(counts_merged)
+
+# Make sure counts are integers
+if (!is.integer(counts_matrix)) counts_matrix <- round(counts_matrix)
+
+dim(counts_matrix)
+head(counts_matrix)[,1:6]
+
+# === 2) Build sample metadata (colData) from filenames ===
+sample_names <- colnames(counts_matrix)
+
+condition <- ifelse(grepl("-", sample_names),
+                    sub(".*-(NoStressFear|StressFear)-.*", "\\1", sample_names),
+                    sub(".*_([A-Za-z0-9]+)_M[1-5]+.*", "\\1", sample_names))
+
+mouse <- sub(".*_(M[1-5]+).*", "\\1", sample_names)         # dash format
+
+
+coldata <- data.frame(sample = sample_names,
+                      condition = condition,
+                      mouse = mouse,
+                      row.names = sample_names,
+                      stringsAsFactors = FALSE)
+
+
+# === Quick sanity check: do we have biological replicates per condition? ===
+rep_counts <- table(coldata$condition)
+print(rep_counts)
+if (any(rep_counts < 2, na.rm = TRUE)) {
+  warning("One or more conditions have fewer than 2 replicates. DESeq2 will not be able to estimate dispersion reliably for those levels. Consider combining data, obtaining replicates, or using methods suitable for no-replicate comparisons (e.g., limma-voom with caution).")
+}
+
+# === 3) Create DESeqDataSet ===
+
+design_formula <- ~ mouse + condition
+
+dds <- DESeqDataSetFromMatrix(countData = counts_matrix,
+                              colData = coldata,
+                              design = as.formula(design_formula))
+
+# Prefilter: remove genes with near-zero counts across all samples
+keep <- rowSums(counts(dds) >= 10) >= 1   # keep genes with at least 10 counts in at least one sample
+dds <- dds[keep, ]
+
+# === 4) Run DESeq ===
+dds <- DESeq(dds)
+
+# === 5) Variance stabilizing transform / PCA & sample distances ===
+
+vsd <- vst(dds, blind = FALSE)  # or rlog(dds) if you prefer (slower)
+
+# PCA on samples
+pca_data <- plotPCA(vsd, intgroup = c("condition"), returnData = TRUE)
+percentVar <- round(100 * attr(pca_data, "percentVar"))
+ggplot(pca_data, aes(PC1, PC2, color = condition, shape=mouse)) +
+  geom_point(size = 3) +
+  xlab(paste0("PC1: ", percentVar[1], "% variance")) +
+  ylab(paste0("PC2: ", percentVar[2], "% variance")) +
+  ggtitle("PCA (VST) colored by condition")
+
+# Sample distance heatmap
+sampleDists <- dist(t(assay(vsd)))
+sampleDistMatrix <- as.matrix(sampleDists)
+rownames(sampleDistMatrix) <- colnames(vsd)
+pheatmap(sampleDistMatrix, main = "Sample distance (VST)")
+
+# === 6) Differential expression contrasts ===
+# List the levels of condition:
+levels(dds$condition)
+
+# Example contrasts:
+# If condition has levels: NoFearNoStress, NoFearStress, FearStress
+# DESeq2 uses alphabetical factor level ordering; set reference if needed:
+dds$condition <- relevel(dds$condition, ref = "NoStressFear")   # change ref as appropriate
+
+# FearStress vs NoFearNoStress
+resLFC <- lfcShrink(dds, coef="condition_StressFear_vs_NoStressFear", type="apeglm")
+#res1 <- results(dds, contrast = c("condition", "NoStressFear","StressFear"))
+#summary(resLFC)
+
+# === 7) Inspect top hits and diagnostics ===
+# Order by adjusted p-value
+res1_df <- as.data.frame(resLFC[order(resLFC$padj), ])
+head(res1_df, 20)
+
+# MA plot
+plotMA(resLFC, main = "MA: NoStressFear vs StressFear", ylim = c(-5, 5))
+
+# find significant gene
+TopGene <- subset(res1_df,res1_df$padj<0.05)
+for (g in rownames(TopGene)){
+  plotCounts(dds, gene = g, intgroup = "condition")}
+
+# === 9) Optional: heatmap of top DE genes ===
+# topgenes <- rownames(res1_df)[1:50]   # top 50 by padj
+# mat <- assay(vsd)[topgenes, ]
+# mat <- mat - rowMeans(mat)
+# pheatmap(mat, annotation_col = coldata[, c("condition","mouse"), drop = FALSE], show_rownames = TRUE)
+
+ntd <- normTransform(dds)
+                    
+select <- order(rowMeans(counts(dds,normalized=TRUE)),
+                decreasing=TRUE)[1:20]
+df <- as.data.frame(colData(dds)[,c("condition","mouse")])
+pheatmap(assay(ntd)[select,], cluster_rows=FALSE, show_rownames=FALSE,
+         cluster_cols=FALSE, annotation_col=df)
+
+plotMA(resLFC, main = "MA: NoStressFear vs StressFear", ylim = c(-1, 1))
+abline(h=c(-1,1), col="dodgerblue", lwd=2)
+
+
+plot(resLFC$baseMean+1, -log10(resLFC$pvalue),
+     log="x", xlab="mean of normalized counts",
+     ylab=expression(-log[10](pvalue)),
+     ylim=c(0,30),
+     cex=.4, col=rgb(0,0,0,.3))
+
+EnhancedVolcano(res1_df,
+                lab = rownames(resLFC),
+                pCutoff = 10e-02,
+                boxedLabels = TRUE,
+                x = 'log2FoldChange',
+                y = 'pvalue')
+
+# use <- resLFC$baseMean > metadata(resLFC)$filterThreshold
+# h1 <- hist(resLFC$pvalue[!use], breaks=0:50/50, plot=FALSE)
+# h2 <- hist(resLFC$pvalue[use], breaks=0:50/50, plot=FALSE)
+# colori <- c(`do not pass`="khaki", `pass`="powderblue")
+# 
+# barplot(height = rbind(h1$counts, h2$counts), beside = FALSE,
+#         col = colori, space = 0, main = "", ylab="frequency")
+# text(x = c(0, length(h1$counts)), y = 0, label = paste(c(0,1)),
+#      adj = c(0.5,1.7), xpd=NA)
+# legend("topright", fill=rev(colori), legend=rev(names(colori)))

@@ -1,0 +1,162 @@
+---
+title: "stress_fear_analysis_bulkRNAseq"
+author: "Eleonore Schiltz"
+date: "2025-10-06"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Import library
+
+```{r libraries, ECHO=False}
+library(DESeq2)
+library(pheatmap)
+library(ggplot2)
+library(EnhancedVolcano)
+library(dplyr)
+```
+
+## Import dataset
+
+```{r dataset importation, ECHO=False}
+data_dir <- "Data"  
+files <- list.files(path = data_dir, pattern = "\\.txt$", full.names = TRUE)
+files
+
+# Read each file (GeneId and counts)
+counts_list <- lapply(files, function(f) {
+  df <- read.table(f, header = TRUE, sep = "\t", stringsAsFactors = FALSE)
+})
+
+
+```
+## Building DeSeq metadata
+
+```{r dataset importation}
+counts_merged <- Reduce(function(x, y) full_join(x, y, by = "GeneId"), counts_list)
+
+# Convert to matrix: rows = genes, cols = samples
+rownames(counts_merged) <- counts_merged$GeneId
+counts_merged <- counts_merged[, -1]
+# Replace NA with 0 (missing genes in some samples -> 0 counts)
+counts_merged[is.na(counts_merged)] <- 0
+counts_matrix <- as.matrix(counts_merged)
+
+# Make sure counts are integers
+if (!is.integer(counts_matrix)) counts_matrix <- round(counts_matrix)
+
+sample_names <- tools::file_path_sans_ext(basename(list.files("Data", pattern = "\\.txt$", full.names = TRUE)))
+
+condition <- ifelse(grepl("-", sample_names),
+                    sub(".*_(NoStressFear|StressFear)-.*", "\\1", sample_names),
+                    sub(".*_([A-Za-z0-9]+)_M[1-5]+.*", "\\1", sample_names))
+
+mouse <- sub(".*_(M[1-5]+).*", "\\1", sample_names)         # dash format
+
+
+coldata <- data.frame(sample = sample_names,
+                      condition = condition,
+                      mouse = mouse,
+                      row.names = sample_names,
+                      stringsAsFactors = FALSE)
+
+rep_counts <- table(coldata$condition)
+
+# Make sample names = file names
+colnames(counts_matrix) <- tools::file_path_sans_ext(basename(files))
+
+# Make sure coldata rownames match these names
+rownames(coldata) <- colnames(counts_matrix)
+
+
+```
+
+## Build and run DeSeq2
+
+
+```{r create and run deseq2, echo=FALSE}
+design_formula <- ~ mouse + condition
+
+dds <- DESeqDataSetFromMatrix(countData = counts_matrix,
+                              colData = coldata,
+                              design = as.formula(design_formula))
+
+# remove genes with less than 10 counts across all samples
+keep <- rowSums(counts(dds) >= 10) >= 1 
+dds <- dds[keep, ]
+
+# run deseq
+dds <- DESeq(dds)
+
+# variance stabilisation
+vsd <- vst(dds, blind = FALSE)  # remove dep between mean and variance
+
+
+```
+
+
+## PCA and distance estimation
+
+```{r PCA and heatmap for distance, echo=FALSE}
+# PCA on samples
+
+jpeg(file="Figures/PCA.jpeg")
+pca_data <- plotPCA(vsd, intgroup = c("condition"), returnData = TRUE)
+percentVar <- round(100 * attr(pca_data, "percentVar"))
+ggplot(pca_data, aes(PC1, PC2, color = condition, shape=mouse)) +
+  geom_point(size = 3) +
+  xlab(paste0("PC1: ", percentVar[1], "% variance")) +
+  ylab(paste0("PC2: ", percentVar[2], "% variance")) +
+  ggtitle("PCA (VST) colored by condition")
+
+# Sample distance heatmap
+sampleDists <- dist(t(assay(vsd)))
+sampleDistMatrix <- as.matrix(sampleDists)
+rownames(sampleDistMatrix) <- colnames
+
+jpeg(file="Figures/Distance_matrix.jpeg")
+pheatmap(sampleDistMatrix, main = "Sample distance (VST)")
+dev.off()
+
+
+```
+
+## Differential expression inbetween condition
+
+```{r Minus Average plot (MA) and Count of top gene, echo=False}
+
+
+dds$condition <- relevel(dds$condition, ref = "NoStressFear")   # change ref as appropriate
+
+# Shrinkage of effect size
+resLFC <- lfcShrink(dds, coef="condition_StressFear_vs_NoStressFear", type="apeglm")
+#res1 <- results(dds, contrast = c("condition", "NoStressFear","StressFear"))
+
+# Inspect top hits 
+# Order by adjusted p-value
+res1_df <- as.data.frame(resLFC[order(resLFC$padj), ])
+head(res1_df, 20)
+
+# MA plot
+plotMA(resLFC, main = "MA: NoStressFear vs StressFear")
+
+# volcano plot
+jpeg(file="Figures/volcano_plot.jpeg")
+EnhancedVolcano(resLFC,
+                lab = rownames(resLFC),
+                pCutoff = 10e-02,
+                x = 'log2FoldChange',
+                y = 'pvalue')
+dev.off()
+
+# find significant gene
+TopGene <- subset(res1_df,res1_df$padj<0.05)
+for (g in rownames(TopGene)){
+  plotCounts(dds, gene = g, intgroup = "condition")}
+```
+
+
+

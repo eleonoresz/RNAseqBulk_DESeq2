@@ -1,0 +1,16 @@
+"0","
+# volcano plot
+jpeg(file=""Figures/volcano_plot.jpeg"")
+EnhancedVolcano(resLFC,
+                lab = rownames(resLFC),
+                pCutoff = 10e-02,
+                x = 'log2FoldChange',
+                y = 'pvalue')
+dev.off()
+"
+"1","null device "
+"1","
+"
+"1","          1 "
+"1","
+"
